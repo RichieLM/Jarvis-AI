@@ -2,6 +2,33 @@ import platform
 
 import psutil
 
+import psutil
+
+
+def is_process_running(process_name: str) -> bool:
+    """
+    Check whether a process with the given executable name
+    is currently running.
+
+    Example:
+        is_process_running("notepad.exe")
+    """
+    target = process_name.strip().lower()
+
+    if not target:
+        raise ValueError("Process name cannot be empty.")
+
+    for process in psutil.process_iter(["name"]):
+        try:
+            name = process.info["name"]
+
+            if name and name.lower() == target:
+                return True
+
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    return False
 
 def get_system_info() -> dict:
     """Get basic information about the computer."""

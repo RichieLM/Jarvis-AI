@@ -383,3 +383,375 @@ def _find_control_element(
         )
 
     return matches[0]
+
+def activate_control(
+    title_query: str,
+    name_query: str,
+) -> str:
+    """
+    Activate an accessible Windows UI control.
+
+    Currently supports menu items only.
+    """
+    control = _find_control_element(
+        title_query,
+        name_query,
+    )
+
+    if not control.is_visible():
+        raise RuntimeError(
+            f"Control '{name_query}' is not visible."
+        )
+
+    if not control.is_enabled():
+        raise RuntimeError(
+            f"Control '{name_query}' is disabled."
+        )
+
+    control_type = control.element_info.control_type
+
+    if control_type != "MenuItem":
+        raise ValueError(
+            f"Unsupported control type: {control_type}"
+        )
+
+    control.select()
+
+    return (
+        f"Activation requested for '{control.window_text()}' "
+        f"in window '{title_query}'."
+    )
+
+def open_notepad_file_menu() -> str:
+    """
+    Open Notepad's File menu and verify the result.
+    """
+    activate_control(
+        title_query="notepad",
+        name_query="File",
+    )
+
+    if not verify_notepad_file_menu():
+        raise RuntimeError(
+            "Notepad File menu activation could not be verified."
+        )
+
+    return "Verified: Notepad's File menu is open."
+
+def verify_notepad_file_menu() -> bool:
+    """
+    Verify that the expected File menu commands
+    are visible within the Notepad process.
+    """
+    expected = {"New tab", "Open", "Save as"}
+    found = set()
+
+    desktop = Desktop(backend="uia")
+
+    for window in desktop.windows():
+        try:
+            process = psutil.Process(window.process_id())
+
+            if process.name().lower() != "notepad.exe":
+                continue
+
+            for control in window.descendants(
+                control_type="MenuItem"
+            ):
+                if control.is_visible():
+                    name = control.window_text()
+
+                    if name in expected:
+                        found.add(name)
+
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied,
+        ):
+            continue
+
+    return expected.issubset(found)
+
+def inspect_control_actions(
+    title_query: str,
+    name_query: str,
+) -> dict:
+    """
+    Inspect the automation methods exposed by a control.
+    Does not interact with the control.
+    """
+    control = _find_control_element(
+        title_query,
+        name_query,
+    )
+
+    methods = [
+        "invoke",
+        "select",
+        "toggle",
+        "click_input",
+        "set_edit_text",
+        "set_focus",
+    ]
+
+    return {
+        "name": control.window_text(),
+        "control_type": control.element_info.control_type,
+        "enabled": control.is_enabled(),
+        "visible": control.is_visible(),
+        "methods": {
+            method: callable(getattr(control, method, None))
+            for method in methods
+        },
+    }
+
+CONTROL_ACTIONS = {
+    "MenuItem": {"select"},
+    "Button": {"invoke"},
+    "CheckBox": {"toggle"},
+    "Edit": {"set_edit_text"},
+    "ComboBox": {"select"},
+}
+
+def validate_control_action(
+    control_type: str,
+    action: str,
+) -> bool:
+    """
+    Validate whether an action is permitted
+    for a particular UI control type.
+
+    This function does not execute anything.
+    """
+    allowed_actions = CONTROL_ACTIONS.get(
+        control_type,
+        set(),
+    )
+
+    if action not in allowed_actions:
+        raise ValueError(
+            f"Action '{action}' is not permitted "
+            f"for control type '{control_type}'."
+        )
+
+    return True
+
+def validate_ui_action(
+    title_query: str,
+    name_query: str,
+    action: str,
+) -> dict:
+    """
+    Validate an action against exactly one UI control.
+
+    Does not execute the action.
+    """
+
+    # 1. Resolve a unique control
+    control = find_unique_control(
+        title_query,
+        name_query,
+    )
+
+    # 2. Identify its control type
+    control_type = control.element_info.control_type
+
+    # 3. Validate the proposed operation
+    validate_control_action(
+        control_type,
+        action,
+    )
+
+    # 4. Check current control state
+    if not control.is_enabled():
+        raise RuntimeError(
+            f"Control '{name_query}' is disabled."
+        )
+
+    if not control.is_visible():
+        raise RuntimeError(
+            f"Control '{name_query}' is not visible."
+        )
+
+    # 5. Return validated metadata
+    return {
+        "window": title_query,
+        "control": control.window_text(),
+        "control_type": control_type,
+        "action": action,
+        "validated": True,
+    }
+
+def find_matching_controls(
+    title_query: str,
+    name_query: str,
+) -> list:
+    """
+    Find all controls matching a name within a window.
+
+    Does not execute any UI action.
+    """
+    window = _find_window(title_query)
+
+    matches = []
+
+    for control in window.descendants():
+        try:
+            if (
+                control.window_text().casefold()
+                == name_query.casefold()
+                and control.is_visible()
+            ):
+                matches.append(control)
+        except Exception:
+            continue
+
+    return matches
+
+def find_unique_control(
+    title_query: str,
+    name_query: str,
+):
+    """
+    Return exactly one matching UI control.
+
+    Reject zero or multiple matches.
+    Does not perform any UI action.
+    """
+    matches = find_matching_controls(
+        title_query,
+        name_query,
+    )
+
+    if not matches:
+        raise LookupError(
+            f"No visible control named '{name_query}' "
+            f"found in '{title_query}'."
+        )
+
+    if len(matches) > 1:
+        raise AmbiguousControlError(
+            f"Found {len(matches)} controls named "
+            f"'{name_query}' in '{title_query}'."
+        )
+
+    return matches[0]
+
+
+def execute_ui_action(
+    title_query: str,
+    name_query: str,
+    action: str,
+    value: str | None = None,
+) -> dict:
+    """
+    Interact with a Windows application control.
+
+    Use this tool after inspect_window identifies the target control.
+
+    Arguments:
+        title_query: Application window title, e.g. "Calculator".
+        name_query: Exact accessible control name, e.g. "Seven".
+        action: One of:
+            "invoke" - press a Button.
+            "select" - activate a MenuItem or select a ComboBox option.
+            "toggle" - toggle a CheckBox.
+            "set_edit_text" - replace text in an Edit control.
+        value: Text to enter or ComboBox option to select.
+
+    Examples:
+        Calculator Seven button:
+            title_query="Calculator"
+            name_query="Seven"
+            action="invoke"
+
+        Notepad File menu:
+            title_query="notepad"
+            name_query="File"
+            action="select"
+
+    The action requires user authorization.
+    """
+    action = normalize_ui_action(action)
+
+    allowed_actions = {
+        "MenuItem": {"select"},
+        "Button": {"invoke"},
+        "CheckBox": {"toggle"},
+        "Edit": {"set_edit_text"},
+        "ComboBox": {"select"},
+    }
+
+    if not title_query.strip() or not name_query.strip():
+        raise ValueError("Window and control names are required.")
+
+    # Find the control, preferring exact matches over partial matches.
+    control = _find_control_element(title_query, name_query)
+
+    control_type = control.element_info.control_type
+
+    if action not in allowed_actions.get(control_type, set()):
+        raise ValueError(
+            f"Action '{action}' is not supported "
+            f"for control type '{control_type}'."
+        )
+
+    if not control.is_visible():
+        raise RuntimeError("Control is not visible.")
+
+    if not control.is_enabled():
+        raise RuntimeError("Control is disabled.")
+
+    if action in {"set_edit_text"} and value is None:
+        raise ValueError(f"Action '{action}' requires a value.")
+
+    if action == "select" and control_type == "ComboBox":
+        if value is None:
+            raise ValueError("ComboBox selection requires a value.")
+
+    # Dispatch to the appropriate UI Automation method.
+    if action == "invoke":
+        control.invoke()
+
+    elif action == "select":
+        if control_type == "ComboBox":
+            control.select(value)
+        else:
+            control.select()
+
+    elif action == "toggle":
+        control.toggle()
+
+    elif action == "set_edit_text":
+        control.set_edit_text(value)
+
+    return {
+        "window": title_query,
+        "control": name_query,
+        "control_type": control_type,
+        "action": action,
+        "status": "execution_requested",
+    }
+
+ACTION_ALIASES = {
+    "click": "invoke",
+    "press": "invoke",
+    "invoke": "invoke",
+    "select": "select",
+    "toggle": "toggle",
+    "type": "set_edit_text",
+    "set_text": "set_edit_text",
+    "set_edit_text": "set_edit_text",
+}
+
+
+def normalize_ui_action(action: str) -> str:
+    normalized = action.strip().casefold()
+
+    if normalized not in ACTION_ALIASES:
+        raise ValueError(
+            f"Unknown UI action '{action}'. "
+            f"Supported actions: {list(ACTION_ALIASES)}"
+        )
+
+    return ACTION_ALIASES[normalized]

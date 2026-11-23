@@ -1,7 +1,20 @@
 from pathlib import Path
-
+from PIL import Image
 from ollama import chat
 
+SCREEN_ANALYSIS_PROMPT = """
+You analyze screenshots of a Windows desktop.
+
+Answer the user's question using only visible evidence.
+
+Rules:
+- Do not guess filenames, project names, or function names.
+- Do not infer code from the application's appearance.
+- If text cannot be read clearly, say "Not readable".
+- Do not claim something is clearly visible unless you
+  can identify the exact text shown.
+- Keep your response short and factual.
+"""
 
 class VisionService:
     def __init__(
@@ -22,6 +35,16 @@ class VisionService:
                 f"Image does not exist: {image_path}"
             )
 
+        with Image.open(image) as original:
+            resized = original.copy()
+            resized.thumbnail((1920, 1080))
+
+            resized_path = image.with_name(
+                "vision_input.png"
+            )
+
+            resized.save(resized_path)
+
         if not image.is_file():
             raise ValueError(
                 f"Path is not a file: {image_path}"
@@ -31,14 +54,20 @@ class VisionService:
             model=self.model,
             messages=[
                 {
+                    "role": "system",
+                    "content": SCREEN_ANALYSIS_PROMPT,
+                },
+                {
                     "role": "user",
                     "content": prompt,
-                    "images": [str(image)],
+                    "images": [str(resized_path)],
                 }
             ],
             think=False,
             options={
-                "num_ctx": 8192,
+                "num_ctx": 12288,
+                "num_predict": 2048,
+                "temperature": 0,
             },
         )
         print(

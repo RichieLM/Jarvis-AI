@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Callable
 from pathlib import Path
+from Security.permission_manager import PermissionManager
 from Security.path_policy import PathPolicy
 from tools.screen import (
     analyze_screen,
@@ -29,15 +30,26 @@ from tools.system import (
     get_memory_usage,
     get_system_info,
     list_processes,
+    is_process_running,
 )
 
 from tools.permissions import Permission
+from tools.windows_ui import (
+    list_windows,
+    inspect_window,
+    find_control,
+    open_notepad_file_menu,
+    execute_ui_action,
+)
+from tools.ui_workflows import execute_ui_workflow
 
 PATH_POLICY = PathPolicy(
     allowed_roots=[
         Path.home() / "Downloads",
     ]
 )
+
+PERMISSION_MANAGER = PermissionManager()
 
 @dataclass
 class ToolDefinition:
@@ -144,6 +156,41 @@ TOOLS = {
         function=analyze_screen,
         permission=Permission.OBSERVE,
     ),
+
+    "list_windows": ToolDefinition(
+        function=list_windows,
+        permission=Permission.OBSERVE,
+    ),
+
+    "inspect_window": ToolDefinition(
+        function=inspect_window,
+        permission=Permission.OBSERVE,
+    ),
+
+    "find_control": ToolDefinition(
+        function=find_control,
+        permission=Permission.OBSERVE,
+    ),
+
+    "open_notepad_file_menu": ToolDefinition(
+        function=open_notepad_file_menu,
+        permission=Permission.CONFIRM,
+    ),
+
+    "is_process_running": ToolDefinition(
+        function=is_process_running,
+        permission=Permission.OBSERVE,
+    ),
+
+    "execute_ui_action": ToolDefinition(
+        function=execute_ui_action,
+        permission=Permission.CONFIRM,
+    ),
+
+    "execute_ui_workflow": ToolDefinition(
+        function=execute_ui_workflow,
+        permission=Permission.CONFIRM,
+    ),
 }
 
 def get_tools() -> list[Callable]:
@@ -161,6 +208,7 @@ def execute_tool(name: str, arguments: dict):
     try:
         validated_arguments = arguments.copy()
 
+        # Validate path arguments before requesting permission.
         for argument_name in tool.path_arguments:
             path = arguments.get(argument_name)
 
@@ -175,10 +223,22 @@ def execute_tool(name: str, arguments: dict):
                 validated_path
             )
 
+        # Authorization is enforced inside the executor.
+        allowed = PERMISSION_MANAGER.authorize(
+            name,
+            validated_arguments,
+            tool.permission,
+        )
+
+        if not allowed:
+            return "Action denied by user."
+
+        # Execute only after successful authorization.
         return tool.function(**validated_arguments)
 
     except Exception as error:
         return f"Error while executing '{name}': {error}"
+
 
 def get_permission(name: str) -> Permission | None:
     tool = TOOLS.get(name)
